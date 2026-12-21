@@ -1,0 +1,11 @@
+{
+  "name": "Stream Screen",
+  "author": "davnozdu",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["remote-play", "steam-link", "power", "screen"],
+    "description": "Turns the handheld screen off while it streams to Steam Link / Remote Play, and gives the GPU full power on the charger.",
+    "image": ""
+  }
+}
