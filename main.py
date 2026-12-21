@@ -82,7 +82,14 @@ class Plugin:
 
     def _as_user(self, cmd):
         """Run a command in the user's session (PipeWire, gamescope); None if it cannot run."""
-        env = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{self.user.pw_uid}")
+        # A clean environment: Decky runs from a PyInstaller bundle whose LD_LIBRARY_PATH
+        # and friends break system programs such as gamescopectl.
+        run = f"/run/user/{self.user.pw_uid}"
+        env = {
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": str(self.home), "USER": self.user.pw_name, "LANG": "C.UTF-8",
+            "XDG_RUNTIME_DIR": run, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus",
+        }
         if os.geteuid() != self.user.pw_uid:
             cmd = ["runuser", "-u", self.user.pw_name, "--"] + cmd
         try:
@@ -126,7 +133,8 @@ class Plugin:
         result = self._as_user(["gamescopectl", "drm_sleep_internal_screen", "1" if asleep else "0"])
         if result is None or result.returncode != 0:
             if result is not None:
-                self.last_error = (result.stderr or result.stdout).strip()[:200]
+                self.last_error = f"gamescopectl rc={result.returncode}: {(result.stderr or result.stdout).strip()[:200]}"
+            decky.logger.warning("gamescopectl failed: %s", self.last_error)
             return False
         return True
 
@@ -134,11 +142,14 @@ class Plugin:
         if self.settings["panel_off"] and not self.fallback:
             if self._panel_power() != "Off":
                 if self._sleep_panel(True):
-                    time.sleep(0.5)
-                    if self._panel_power() in ("Off", None):
-                        self.slept = True
-                        self.dark = True
-                        return
+                    for _ in range(30):
+                        if self._panel_power() in ("Off", None):
+                            self.slept = True
+                            self.dark = True
+                            return
+                        time.sleep(0.1)
+                    decky.logger.warning("panel still %s 3 s after gamescope sleep", self._panel_power())
+                    self._sleep_panel(False)
                 decky.logger.warning("gamescope could not power the panel off, dimming the backlight instead")
                 self.fallback = True
             else:
