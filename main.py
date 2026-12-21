@@ -24,7 +24,7 @@ import decky
 
 SINK = "steam-streaming-playback"
 POLL = 2.0
-DEFAULTS = {"enabled": True, "delay": 3, "full_power": True}
+DEFAULTS = {"enabled": True, "delay": 3, "full_power": False}
 PPT_NAMES = ("ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt", "ppt_fppt", "ppt_apu_sppt", "ppt_platform_sppt")
 
 
