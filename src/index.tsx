@@ -3,12 +3,13 @@ import {callable, definePlugin} from "@decky/api";
 import {useEffect, useState} from "react";
 import {FaTv} from "react-icons/fa";
 
-interface Settings {enabled: boolean; delay: number; full_power: boolean;}
+interface Settings {enabled: boolean; delay: number; full_power: boolean; panel_off: boolean;}
 interface State {
   settings: Settings;
   streaming: boolean;
   client: string;
   dark: boolean;
+  slept: boolean;
   boosted: boolean;
   charger: boolean;
   can_boost: boolean;
@@ -24,7 +25,7 @@ function status(state: State): string {
   if (!state.streaming) return "Стрима нет — экран работает как обычно";
   const who = state.client ? ` на «${state.client}»` : "";
   if (!state.settings.enabled) return `Идёт стрим${who}, автоматика выключена`;
-  return `Идёт стрим${who}` + (state.dark ? ", экран погашен" : ", экран включён");
+  return `Идёт стрим${who}` + (state.slept ? ", экран выключен" : state.dark ? ", подсветка убавлена" : ", экран включён");
 }
 
 function Content() {
@@ -49,7 +50,7 @@ function Content() {
         {state.streaming && (
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={() => (state.dark ? wakeScreen() : darkenScreen()).then(setState)}>
-              {state.dark ? "Включить экран" : "Погасить экран"}
+              {state.dark ? "Включить экран" : "Выключить экран"}
             </ButtonItem>
           </PanelSectionRow>
         )}
@@ -60,6 +61,11 @@ function Content() {
           <ToggleField label="Гасить экран во время стрима"
             description="Steam Link, Remote Play: экран выключается, когда к приставке подключается клиент, и включается после"
             checked={state.settings.enabled} onChange={v => set("enabled", v)}/>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField label="Выключать экран полностью"
+            description="Панель отключается через gamescope. Если выключить — только убавляется подсветка"
+            checked={state.settings.panel_off} onChange={v => set("panel_off", v)}/>
         </PanelSectionRow>
         <PanelSectionRow>
           <SliderField label="Задержка перед выключением, с" value={state.settings.delay}

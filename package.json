@@ -1,6 +1,6 @@
 {
   "name": "decky-stream-screen",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Screen off and full power while the handheld streams over Steam Remote Play",
   "type": "module",
   "scripts": {

@@ -5,8 +5,10 @@ A Remote Play session is detected by the PipeWire sink Steam creates for it
 disappears with the Steam client even if Steam crashes. The name of the client
 comes from Steam's streaming log.
 
-While a session runs the plugin sets the backlight to 0 and, on the charger,
-raises the APU power limits to the firmware defaults. Both are put back when
+While a session runs the plugin powers the built-in panel off through
+gamescope (drm_sleep_internal_screen; the stream is not affected) or, if that
+is unavailable or turned off, sets the backlight to 0. On the charger it can
+also raise the APU power limits to the firmware defaults (off by default). Both are put back when
 the session ends, when the plugin is unloaded, and when the user asks.
 """
 
@@ -24,7 +26,7 @@ import decky
 
 SINK = "steam-streaming-playback"
 POLL = 2.0
-DEFAULTS = {"enabled": True, "delay": 3, "full_power": False}
+DEFAULTS = {"enabled": True, "delay": 3, "full_power": False, "panel_off": True}
 PPT_NAMES = ("ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt", "ppt_fppt", "ppt_apu_sppt", "ppt_platform_sppt")
 
 
@@ -58,6 +60,8 @@ class Plugin:
         self.since = 0.0
         self.client = ""
         self.dark = False
+        self.slept = False
+        self.fallback = False
         self.user_woke = False
         self.saved_brightness = {}
         self.saved_ppt = {}
@@ -76,20 +80,22 @@ class Plugin:
 
     # ---- detection -------------------------------------------------------
 
-    def _session_active(self):
+    def _as_user(self, cmd):
+        """Run a command in the user's session (PipeWire, gamescope); None if it cannot run."""
         env = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{self.user.pw_uid}")
+        if os.geteuid() != self.user.pw_uid:
+            cmd = ["runuser", "-u", self.user.pw_name, "--"] + cmd
         try:
-            cmd = ["pactl", "list", "short", "sinks"]
-            if os.geteuid() != self.user.pw_uid:
-                cmd = ["runuser", "-u", self.user.pw_name, "--"] + cmd
-            out = subprocess.run(
-                cmd,
-                env=env, capture_output=True, text=True, timeout=5,
-            ).stdout
+            return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError) as error:
-            self.last_error = f"pactl: {error}"
+            self.last_error = f"{cmd[-1] if cmd else ''}: {error}"
+            return None
+
+    def _session_active(self):
+        result = self._as_user(["pactl", "list", "short", "sinks"])
+        if result is None:
             return self.streaming  # keep the current state on a failed probe
-        return any(line.split("\t")[1:2] == [SINK] for line in out.splitlines())
+        return any(line.split("\t")[1:2] == [SINK] for line in result.stdout.splitlines())
 
     def _client_name(self):
         log = self.home / ".local/share/Steam/logs/streaming_log.txt"
@@ -108,7 +114,39 @@ class Plugin:
     def _backlights():
         return sorted(glob.glob("/sys/class/backlight/*"))
 
+    @staticmethod
+    def _panel_power():
+        """DPMS state of the built-in panel: "On", "Off" or None if there is none."""
+        for path in sorted(glob.glob("/sys/class/drm/card*-eDP-*/dpms")) + sorted(glob.glob("/sys/class/drm/card*-DSI-*/dpms")):
+            return _read(path)
+        return None
+
+    def _sleep_panel(self, asleep):
+        """Gamescope's own switch: the panel really powers off, the stream is not affected."""
+        result = self._as_user(["gamescopectl", "drm_sleep_internal_screen", "1" if asleep else "0"])
+        if result is None or result.returncode != 0:
+            if result is not None:
+                self.last_error = (result.stderr or result.stdout).strip()[:200]
+            return False
+        return True
+
     def _screen_off(self):
+        if self.settings["panel_off"] and not self.fallback:
+            if self._panel_power() != "Off":
+                if self._sleep_panel(True):
+                    time.sleep(0.5)
+                    if self._panel_power() in ("Off", None):
+                        self.slept = True
+                        self.dark = True
+                        return
+                decky.logger.warning("gamescope could not power the panel off, dimming the backlight instead")
+                self.fallback = True
+            else:
+                self.dark = True
+                return
+        self._dim()
+
+    def _dim(self):
         for bl in self._backlights():
             cur = _read(f"{bl}/brightness")
             if cur is None:
@@ -122,6 +160,9 @@ class Plugin:
         self.dark = True
 
     def _screen_on(self):
+        if self.slept:
+            self._sleep_panel(False)
+            self.slept = False
         for bl, value in self.saved_brightness.items():
             _write(f"{bl}/brightness", value)
         self.saved_brightness.clear()
@@ -188,7 +229,7 @@ class Plugin:
         active = self._session_active()
         now = time.monotonic()
         if active and not self.streaming:
-            self.streaming, self.since, self.user_woke = True, now, False
+            self.streaming, self.since, self.user_woke, self.fallback = True, now, False, False
             self.client = self._client_name()
             decky.logger.info("Remote Play session started (%s)", self.client or "?")
         elif not active and self.streaming:
@@ -219,6 +260,7 @@ class Plugin:
             "streaming": self.streaming,
             "client": self.client,
             "dark": self.dark,
+            "slept": self.slept,
             "boosted": self.boosted,
             "charger": await asyncio.to_thread(self._on_charger),
             "can_boost": bool(await asyncio.to_thread(self._ppt_attributes)),
@@ -229,6 +271,10 @@ class Plugin:
         if key not in DEFAULTS:
             return await self.get_state()
         self.settings[key] = type(DEFAULTS[key])(value)
+        if key == "panel_off" and self.dark:
+            # Switch the method: undo the current one, the next tick applies the new one.
+            await asyncio.to_thread(self._screen_on)
+            self.fallback = False
         self.settings_file.parent.mkdir(parents=True, exist_ok=True)
         self.settings_file.write_text(json.dumps(self.settings))
         await asyncio.to_thread(self._tick)
